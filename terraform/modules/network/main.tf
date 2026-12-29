@@ -6,6 +6,7 @@ variable "private_subnets" { type = list(string) }
 variable "single_nat_gateway" { type = bool }
 
 module "vpc" {
+  #checkov:skip=CKV_TF_1:Module du registre officiel, version contrainte
   source  = "terraform-aws-modules/vpc/aws"
   version = "~> 6.0"
 
