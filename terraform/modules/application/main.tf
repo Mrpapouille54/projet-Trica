@@ -16,6 +16,7 @@ resource "aws_security_group" "web" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "http" {
+  #checkov:skip=CKV_AWS_260:HTTP public impose par l architecture
   security_group_id = aws_security_group.web.id
   description       = "HTTP public"
   cidr_ipv4         = "0.0.0.0/0"
@@ -25,6 +26,7 @@ resource "aws_vpc_security_group_ingress_rule" "http" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "all" {
+  #checkov:skip=CKV_AWS_382:Sortie libre imposee par l architecture
   security_group_id = aws_security_group.web.id
   description       = "Sortie libre (impose par l'architecture)"
   cidr_ipv4         = "0.0.0.0/0"
@@ -32,6 +34,10 @@ resource "aws_vpc_security_group_egress_rule" "all" {
 }
 
 resource "aws_instance" "web" {
+  #checkov:skip=CKV_AWS_88:IP publique imposee par l architecture
+  #checkov:skip=CKV_AWS_126:Monitoring detaille payant, inutile pour un TP
+  #checkov:skip=CKV_AWS_135:t3 est optimise EBS par defaut
+  #checkov:skip=CKV2_AWS_41:Aucun acces aux API AWS, donc pas de role IAM
   ami                         = data.aws_ssm_parameter.al2023.value
   instance_type               = var.instance_type
   subnet_id                   = var.subnet_id
