@@ -1,0 +1,61 @@
+name: CD Terraform
+
+on:
+  push:
+    branches: [main]
+
+# Un seul deploiement a la fois
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  network-dev:
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: dev
+      component: network
+    permissions:
+      contents: read
+      issues: write
+    secrets: inherit
+
+  application-dev:
+    needs: network-dev
+    if: ${{ !cancelled() && needs.network-dev.result == 'success' }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: dev
+      component: application
+    permissions:
+      contents: read
+      issues: write
+    secrets: inherit
+
+  network-staging:
+    needs: application-dev
+    if: ${{ !cancelled() && needs.application-dev.result == 'success' }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: staging
+      component: network
+    permissions:
+      contents: read
+      issues: write
+    secrets: inherit
+
+  application-staging:
+    needs: network-staging
+    if: ${{ !cancelled() && needs.network-staging.result == 'success' }}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      env: staging
+      component: application
+    permissions:
+      contents: read
+      issues: write
+    secrets: inherit
+
