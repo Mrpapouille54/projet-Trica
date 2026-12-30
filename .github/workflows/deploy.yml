@@ -1,0 +1,117 @@
+# Workflow reutilisable : deploie UN composant d'UN environnement
+name: Deploiement d'un composant
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        required: true
+        type: string
+      component:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DIR: terraform/environments/${{ inputs.env }}/${{ inputs.component }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Init et plan
+        working-directory: ${{ env.DIR }}
+        run: |
+          terraform init -input=false
+          terraform plan -input=false -out=tfplan
+      - name: Presentation du plan
+        working-directory: ${{ env.DIR }}
+        shell: bash
+        run: |
+          {
+            echo "### Plan ${{ inputs.env }} / ${{ inputs.component }}"
+            echo '```'
+            terraform show -no-color tfplan | sed -E 's/\b[0-9]{12}\b/************/g'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tfplan-${{ inputs.env }}-${{ inputs.component }}
+          path: ${{ env.DIR }}/tfplan
+          retention-days: 1
+
+  approval:
+    if: inputs.env == 'prod'
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      issues: write
+    steps:
+      - uses: trstringer/manual-approval@v1
+        with:
+          secret: ${{ github.token }}
+          approvers: Mrpapouille54
+          minimum-approvals: 1
+          timeout-minutes: 60
+          issue-title: "Deployer prod / ${{ inputs.component }} ?"
+
+  apply:
+    needs: [plan, approval]
+    # "skipped" n'est possible que hors prod
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.approval.result == 'success' || (inputs.env != 'prod' && needs.approval.result == 'skipped'))
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.env }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: tfplan-${{ inputs.env }}-${{ inputs.component }}
+          path: ${{ env.DIR }}
+      - name: Apply du plan
+        working-directory: ${{ env.DIR }}
+        run: |
+          terraform init -input=false
+          terraform apply -input=false tfplan
+      - name: Verification HTTP
+        if: inputs.component == 'application'
+        working-directory: ${{ env.DIR }}
+        run: |
+          URL=$(terraform output -raw url)
+          for i in $(seq 1 30); do
+            if curl -fs --max-time 5 "$URL" | grep "heh - ${{ inputs.env }}"; then
+              echo "Verification OK : $URL" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Le site ne repond pas : $URL"
+          exit 1
