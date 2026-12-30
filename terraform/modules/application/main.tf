@@ -49,6 +49,7 @@ resource "aws_instance" "web" {
     env     = var.env
   })
   user_data_replace_on_change = true
+  depends_on                  = [aws_vpc_security_group_egress_rule.all, aws_vpc_security_group_ingress_rule.http]
 
   metadata_options {
     http_tokens = "required"
