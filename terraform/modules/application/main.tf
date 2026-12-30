@@ -28,7 +28,7 @@ resource "aws_vpc_security_group_ingress_rule" "http" {
 resource "aws_vpc_security_group_egress_rule" "all" {
   #checkov:skip=CKV_AWS_382:Sortie libre imposee par l architecture
   security_group_id = aws_security_group.web.id
-  description       = "Sortie libre (impose par l'architecture)"
+  description       = "Sortie libre (impose par le schema)"
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "-1"
 }
