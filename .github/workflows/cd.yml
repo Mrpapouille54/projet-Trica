@@ -3,8 +3,14 @@ name: CD Terraform
 on:
   push:
     branches: [main]
+  # relance manuelle, par exemple apres un destroy
+  workflow_dispatch:
+    inputs:
+      env:
+        description: "Environnement (vide = tous)"
+        required: false
+        type: string
 
-# Un seul deploiement a la fois
 concurrency:
   group: cd-main
   cancel-in-progress: false
@@ -13,49 +19,58 @@ permissions:
   contents: read
 
 jobs:
-  network-dev:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      first: ${{ steps.d.outputs.first }}
+      others: ${{ steps.d.outputs.others }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Composants a deployer
+        id: d
+        env:
+          EVENT: ${{ github.event_name }}
+          ONLY: ${{ inputs.env }}
+          RANGE: ${{ github.event.before }}..${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            bash scripts/detect.sh --all "$ONLY" | tee -a "$GITHUB_OUTPUT"
+          else
+            bash scripts/detect.sh "$RANGE" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  network:
+    needs: detect
+    if: needs.detect.outputs.first != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.detect.outputs.first) }}
     uses: ./.github/workflows/deploy.yml
     with:
-      env: dev
-      component: network
+      env: ${{ matrix.env }}
+      component: ${{ matrix.component }}
     permissions:
       contents: read
       issues: write
     secrets: inherit
 
-  application-dev:
-    needs: network-dev
-    if: ${{ !cancelled() && needs.network-dev.result == 'success' }}
+  application:
+    needs: [detect, network]
+    if: >-
+      !cancelled() && needs.detect.result == 'success' && needs.detect.outputs.others != '[]' &&
+      (needs.network.result == 'success' || needs.network.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.detect.outputs.others) }}
     uses: ./.github/workflows/deploy.yml
     with:
-      env: dev
-      component: application
+      env: ${{ matrix.env }}
+      component: ${{ matrix.component }}
     permissions:
       contents: read
       issues: write
     secrets: inherit
-
-  network-staging:
-    needs: application-dev
-    if: ${{ !cancelled() && needs.application-dev.result == 'success' }}
-    uses: ./.github/workflows/deploy.yml
-    with:
-      env: staging
-      component: network
-    permissions:
-      contents: read
-      issues: write
-    secrets: inherit
-
-  application-staging:
-    needs: network-staging
-    if: ${{ !cancelled() && needs.network-staging.result == 'success' }}
-    uses: ./.github/workflows/deploy.yml
-    with:
-      env: staging
-      component: application
-    permissions:
-      contents: read
-      issues: write
-    secrets: inherit
-

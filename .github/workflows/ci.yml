@@ -9,16 +9,31 @@ permissions:
   pull-requests: write
 
 jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      all: ${{ steps.d.outputs.all }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.3
+      - name: Format
+        run: terraform fmt -check -recursive terraform
+      - name: Composants modifies
+        id: d
+        run: bash scripts/detect.sh "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | tee -a "$GITHUB_OUTPUT"
+
   terraform:
+    needs: detect
+    if: needs.detect.outputs.all != '[]'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - dir: terraform/environments/dev/network
-            module: terraform/modules/network
-          - dir: terraform/environments/dev/application
-            module: terraform/modules/application
+        include: ${{ fromJson(needs.detect.outputs.all) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -34,11 +49,6 @@ jobs:
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
-
-      - name: Format
-        id: fmt
-        continue-on-error: true
-        run: terraform fmt -check -recursive terraform
 
       - name: Init
         id: init
@@ -57,14 +67,27 @@ jobs:
         continue-on-error: true
         shell: bash
         working-directory: ${{ matrix.dir }}
-        run: terraform plan -input=false -no-color 2>&1 | tee "$RUNNER_TEMP/plan.txt"
+        run: |
+          # sans reseau deploye, le plan d'un composant dependant est impossible
+          if grep -q terraform_remote_state ./*.tf; then
+            BUCKET=$(grep -oP 'bucket\s*=\s*"\K[^"]+' backend.tf)
+            N=$(aws s3 cp "s3://$BUCKET/network/terraform.tfstate" - 2>/dev/null | jq '.outputs | length' || echo 0)
+            if [ "${N:-0}" = "0" ]; then
+              echo "Plan differe : le reseau de cet environnement n'est pas encore deploye." | tee "$RUNNER_TEMP/plan.txt"
+              exit 0
+            fi
+          fi
+          terraform plan -input=false -no-color 2>&1 | tee "$RUNNER_TEMP/plan.txt"
 
       - uses: terraform-linters/setup-tflint@v6
 
       - name: TFLint
         id: tflint
         continue-on-error: true
-        run: tflint --chdir=${{ matrix.module }} --minimum-failure-severity=error
+        run: |
+          for m in ${{ matrix.modules }}; do
+            tflint --chdir=terraform/modules/$m --minimum-failure-severity=error
+          done
 
       - name: Checkov
         id: checkov
@@ -72,7 +95,9 @@ jobs:
         shell: bash
         run: |
           pip install --quiet checkov
-          checkov -d ${{ matrix.module }} --framework terraform --compact --quiet 2>&1 | tee "$RUNNER_TEMP/checkov.txt"
+          for m in ${{ matrix.modules }}; do
+            checkov -d terraform/modules/$m --framework terraform --compact --quiet
+          done 2>&1 | tee "$RUNNER_TEMP/checkov.txt"
 
       - uses: infracost/actions/setup@v3
         continue-on-error: true
@@ -105,7 +130,7 @@ jobs:
             const status = (id) => steps[id]?.outcome === 'success' ? '✅' : '❌';
             const bloc = (titre, f) =>
               `<details><summary>${titre}</summary>\n\n\`\`\`\n${read(f)}\n\`\`\`\n</details>`;
-            const rows = ['fmt', 'init', 'validate', 'plan', 'tflint', 'checkov', 'infracost']
+            const rows = ['init', 'validate', 'plan', 'tflint', 'checkov', 'infracost']
               .map((id) => `| ${id} | ${status(id)} |`).join('\n');
             const body = [
               `### ${process.env.DIR}`,
@@ -120,16 +145,17 @@ jobs:
 
       - name: Verdict
         if: >-
-          always() && (steps.fmt.outcome != 'success' || steps.init.outcome != 'success' ||
+          always() && (steps.init.outcome != 'success' ||
           steps.validate.outcome != 'success' || steps.plan.outcome != 'success' ||
           steps.tflint.outcome != 'success' || steps.checkov.outcome != 'success')
         run: exit 1
 
   check:
     if: always()
-    needs: [terraform]
+    needs: [detect, terraform]
     runs-on: ubuntu-latest
     steps:
       - uses: re-actors/alls-green@release/v1
         with:
           jobs: ${{ toJSON(needs) }}
+          allowed-skips: terraform
